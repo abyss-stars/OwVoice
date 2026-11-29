@@ -394,29 +394,62 @@ function Invoke-OwVoiceTrackedProcess {
         $process = New-Object System.Diagnostics.Process
         $process.StartInfo = $startInfo
         if (-not $process.Start()) { throw "无法启动子进程：$FilePath" }
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
-        while (-not $process.HasExited) {
-            Write-Progress -Activity $Activity -Status ("已用时 {0:N0} 秒，请保持窗口运行" -f $watch.Elapsed.TotalSeconds)
-            Start-Sleep -Seconds 1
-            $process.Refresh()
+        # 逐行读取、边读边回显：以前用 ReadToEndAsync，下载进度要等整个子进程
+        # 结束才一次性刷出来，用户在长下载（预训练 1.7 GB）期间什么都看不到。
+        $stdoutLines = New-Object System.Collections.Generic.List[string]
+        $stderrLines = New-Object System.Collections.Generic.List[string]
+        $outTask = $process.StandardOutput.ReadLineAsync()
+        $errTask = $process.StandardError.ReadLineAsync()
+        $lastStatus = ""
+        $progressClock = [Diagnostics.Stopwatch]::StartNew()
+        $idleClock = [Diagnostics.Stopwatch]::StartNew()
+        while ($null -ne $outTask -or $null -ne $errTask) {
+            $consumed = 0
+            while ($null -ne $outTask -and $outTask.IsCompleted -and $consumed -lt 200) {
+                $line = $null
+                try { $line = $outTask.Result } catch { $line = $null }
+                if ($null -eq $line) { $outTask = $null; break }
+                $stdoutLines.Add($line)
+                Write-Host $line
+                if (-not [string]::IsNullOrWhiteSpace($line)) { $lastStatus = $line.Trim() }
+                $outTask = $process.StandardOutput.ReadLineAsync()
+                $consumed++
+            }
+            while ($null -ne $errTask -and $errTask.IsCompleted -and $consumed -lt 200) {
+                $line = $null
+                try { $line = $errTask.Result } catch { $line = $null }
+                if ($null -eq $line) { $errTask = $null; break }
+                $stderrLines.Add($line)
+                Write-Host $line
+                if (-not [string]::IsNullOrWhiteSpace($line)) { $lastStatus = $line.Trim() }
+                $errTask = $process.StandardError.ReadLineAsync()
+                $consumed++
+            }
+            if ($consumed -gt 0) { $idleClock.Restart() }
+            if ($progressClock.Elapsed.TotalSeconds -ge 1) {
+                $status = "已用时 {0:N0} 秒" -f $watch.Elapsed.TotalSeconds
+                if (-not [string]::IsNullOrWhiteSpace($lastStatus)) {
+                    $tail = if ($lastStatus.Length -gt 90) { $lastStatus.Substring(0, 90) + "…" } else { $lastStatus }
+                    $status += " · " + $tail
+                }
+                Write-Progress -Activity $Activity -Status $status
+                $progressClock.Restart()
+            }
+            if ($consumed -eq 0) {
+                # 子进程已退出但管道没关（例如被孙进程继承）时不要死等。
+                if ($process.HasExited -and $idleClock.Elapsed.TotalSeconds -ge 2) { break }
+                Start-Sleep -Milliseconds 60
+            }
         }
         $process.WaitForExit()
         Write-Progress -Activity $Activity -Completed
-        $stdoutText = [string]$stdoutTask.GetAwaiter().GetResult()
-        $stderrText = [string]$stderrTask.GetAwaiter().GetResult()
+        $stdoutText = ($stdoutLines -join [Environment]::NewLine)
+        $stderrText = ($stderrLines -join [Environment]::NewLine)
         [System.IO.File]::WriteAllText($stdoutPath, $stdoutText, $script:OwVoiceEnvironmentUtf8)
         [System.IO.File]::WriteAllText($stderrPath, $stderrText, $script:OwVoiceEnvironmentUtf8)
-        $stdoutLines = @($stdoutText -split "`r?`n")
-        $stderrLines = @($stderrText -split "`r?`n")
-        foreach ($outputPath in @($stdoutPath, $stderrPath)) {
-            if (Test-Path -LiteralPath $outputPath -PathType Leaf) {
-                Get-Content -LiteralPath $outputPath -Encoding UTF8 | ForEach-Object { Write-Host $_ }
-            }
-        }
         $accepted = [int]$process.ExitCode -in @($AcceptExitCodes)
         if (-not $accepted) {
-            $detailLines = @($stderrLines + $stdoutLines | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Last 20)
+            $detailLines = @(@($stderrLines) + @($stdoutLines) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Last 20)
             $script:OwVoiceLastProcessFailureDetail = ($detailLines -join " | ").Trim()
             $script:OwVoiceLastProcessFailureLogs = "$stdoutPath；$stderrPath"
         }
