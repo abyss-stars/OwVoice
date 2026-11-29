@@ -30,6 +30,11 @@ from resource_download import (
 from resource_state import update_resource_state
 
 
+try:  # 子进程 stdout 是管道时 Python 默认块缓冲，进度会攒到进程退出才出现。
+    sys.stdout.reconfigure(line_buffering=True)
+except (AttributeError, ValueError):  # 老版本或已重定向到不可配置的流
+    pass
+
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 TARGET_DIR = PROJECT_DIR / "GPT-SoVITS" / "GPT_SoVITS" / "pretrained_models"
 ENGINE_DIR = PROJECT_DIR / "GPT-SoVITS"

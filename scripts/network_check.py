@@ -25,6 +25,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+try:  # 子进程 stdout 是管道时 Python 默认块缓冲，进度会攒到进程退出才出现。
+    sys.stdout.reconfigure(line_buffering=True)
+except (AttributeError, ValueError):  # 老版本或已重定向到不可配置的流
+    pass
+
 from pick_mirror import (  # noqa: E402
     OFFICIAL_TORCH_PREFIXES,
     PLAN_RELATIVE_PATH,

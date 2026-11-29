@@ -17,6 +17,11 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 
+try:  # 子进程 stdout 是管道时 Python 默认块缓冲，进度会攒到进程退出才出现。
+    sys.stdout.reconfigure(line_buffering=True)
+except (AttributeError, ValueError):  # 老版本或已重定向到不可配置的流
+    pass
+
 DEFAULT_ATTEMPTS = 4
 DEFAULT_TIMEOUT = 120
 MAX_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024
@@ -532,6 +537,14 @@ def _retry_allow_slow(
     download_func(picked.url, target, allow_slow=True, **kwargs)
 
 
+def _source_host(url: str) -> str:
+    """只留主机名：日志里不必打整条 URL（太长且会换行）。"""
+
+    if "://" not in url:
+        return url
+    return url.split("://", 1)[1].split("/", 1)[0]
+
+
 def download_from_sources(
     sources: Iterable[str],
     target: Path,
@@ -551,6 +564,9 @@ def download_from_sources(
     last_error: Exception | None = None
     slow: list[SlowSourceError] = []
     for index, source in enumerate(ordered, start=1):
+        # 首字节可能要等几十秒（TTFB），没有这行用户会以为卡死了。
+        if len(ordered) > 1:
+            print(f"正在连接来源 {index}/{len(ordered)}：{_source_host(source)}……", flush=True)
         try:
             download_func(source, target, **kwargs)
             return source
@@ -614,6 +630,9 @@ def ensure_zip_download_from_sources(
     last_error: Exception | None = None
     slow: list[SlowSourceError] = []
     for index, source in enumerate(ordered_sources, start=1):
+        # 首字节可能要等几十秒（TTFB），没有这行用户会以为卡死了。
+        if len(ordered_sources) > 1:
+            print(f"正在连接来源 {index}/{len(ordered_sources)}：{_source_host(source)}……", flush=True)
         try:
             download_func(
                 source,

@@ -14,6 +14,8 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding = $utf8
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
+# 子进程写管道时 Python 会块缓冲，不设这个下载进度要等整个步骤结束才出现。
+$env:PYTHONUNBUFFERED = "1"
 $env:HF_HUB_DISABLE_PROGRESS_BARS = "1"
 $env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
 $projectDir = Split-Path -Parent $PSScriptRoot

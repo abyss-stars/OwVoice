@@ -17,6 +17,11 @@ from resource_lock import installed_file_map, index_resources, load_resource_loc
 from resource_download import ensure_zip_download_from_sources, file_matches, safe_extract_all
 
 
+try:  # 子进程 stdout 是管道时 Python 默认块缓冲，进度会攒到进程退出才出现。
+    sys.stdout.reconfigure(line_buffering=True)
+except (AttributeError, ValueError):  # 老版本或已重定向到不可配置的流
+    pass
+
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = Path(os.environ.get("OWVOICE_NLTK_DATA", str(PROJECT_DIR / "data" / "nltk_data")))
 RESOURCE_LOCK_PATH = PROJECT_DIR / "resource-lock.json"
