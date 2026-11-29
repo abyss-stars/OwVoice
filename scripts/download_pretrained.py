@@ -14,8 +14,19 @@ os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from resource_lock import installed_file_map, index_resources, load_resource_lock as read_resource_lock, primary_source
-from resource_download import download_file, download_from_sources, ensure_zip_download, file_matches, safe_extract_all
+from resource_lock import (
+    installed_file_map,
+    index_resources,
+    load_resource_lock as read_resource_lock,
+    ordered_sources,
+)
+from resource_download import (
+    download_file,
+    download_from_sources,
+    ensure_zip_download_from_sources,
+    file_matches,
+    safe_extract_all,
+)
 from resource_state import update_resource_state
 
 
@@ -38,12 +49,14 @@ FFMPEG_INFO = RESOURCE_BY_ID["ffmpeg-9.0.1-essentials"]
 G2PW_INFO = RESOURCE_BY_ID["g2pw-1.1"]
 FASTTEXT_INFO = RESOURCE_BY_ID["fasttext-lid-176"]
 PRETRAINED_INFO = RESOURCE_BY_ID["gpt-sovits-pretrained"]
-FFMPEG_URL = primary_source(FFMPEG_INFO)
+FFMPEG_URLS = ordered_sources(FFMPEG_INFO)
+FFMPEG_URL = FFMPEG_URLS[0]
 FFMPEG_VERSION = FFMPEG_INFO["version"]
 FFMPEG_ARCHIVE_SIZE = FFMPEG_INFO["archive"]["size_bytes"]
 FFMPEG_ARCHIVE_SHA256 = FFMPEG_INFO["archive"]["sha256"]
 FFMPEG_FILE_CHECKS = installed_file_map(FFMPEG_INFO)
-G2PW_URL = primary_source(G2PW_INFO)
+G2PW_URLS = ordered_sources(G2PW_INFO)
+G2PW_URL = G2PW_URLS[0]
 G2PW_ARCHIVE_SIZE = G2PW_INFO["archive"]["size_bytes"]
 G2PW_ARCHIVE_SHA256 = G2PW_INFO["archive"]["sha256"]
 G2PW_FILE_CHECKS = installed_file_map(G2PW_INFO)
@@ -51,7 +64,8 @@ G2PW_ONNX_SIZE, G2PW_ONNX_SHA256 = next(iter(G2PW_FILE_CHECKS.values()))
 DEFAULT_PRETRAINED_REPO = PRETRAINED_INFO["repo_id"]
 DEFAULT_PRETRAINED_REVISION = PRETRAINED_INFO["revision"]
 PRETRAINED_FILES = installed_file_map(PRETRAINED_INFO)
-FASTTEXT_LID_URL = primary_source(FASTTEXT_INFO)
+FASTTEXT_LID_URLS = ordered_sources(FASTTEXT_INFO)
+FASTTEXT_LID_URL = FASTTEXT_LID_URLS[0]
 FASTTEXT_LID_SIZE = FASTTEXT_INFO["archive"]["size_bytes"]
 FASTTEXT_LID_SHA256 = FASTTEXT_INFO["archive"]["sha256"]
 TRAINING_RELATIVE_FILES = {
@@ -117,7 +131,12 @@ def ensure_ffmpeg() -> None:
             ffmpeg_works(ffmpeg) and ffprobe_works(ffprobe)):
         return
     archive = DOWNLOAD_DIR / "ffmpeg-essentials.zip"
-    ensure_zip_download(FFMPEG_URL, archive, expected_size=FFMPEG_ARCHIVE_SIZE, expected_sha256=FFMPEG_ARCHIVE_SHA256)
+    ensure_zip_download_from_sources(
+        FFMPEG_URLS,
+        archive,
+        expected_size=FFMPEG_ARCHIVE_SIZE,
+        expected_sha256=FFMPEG_ARCHIVE_SHA256,
+    )
     print("Extracting ffmpeg...")
     with zipfile.ZipFile(archive) as package:
         names = package.namelist()
@@ -141,8 +160,8 @@ def ensure_g2pw() -> None:
     if file_matches(model_file, expected_size=G2PW_ONNX_SIZE, expected_sha256=G2PW_ONNX_SHA256):
         return
     archive = DOWNLOAD_DIR / "G2PWModel_1.1.zip"
-    ensure_zip_download(
-        G2PW_URL,
+    ensure_zip_download_from_sources(
+        G2PW_URLS,
         archive,
         expected_size=G2PW_ARCHIVE_SIZE,
         expected_sha256=G2PW_ARCHIVE_SHA256,
@@ -181,7 +200,7 @@ def ensure_fasttext_lid() -> bool:
     if target.exists():
         target.unlink()
 
-    urls = [FASTTEXT_LID_URL]
+    urls = list(FASTTEXT_LID_URLS)
     if os.environ.get("OWVOICE_ALLOW_UNPINNED_RESOURCES") == "1" and os.environ.get("OWVOICE_LID_URL"):
         urls.insert(0, os.environ["OWVOICE_LID_URL"])
     elif os.environ.get("OWVOICE_LID_URL"):
@@ -232,6 +251,21 @@ def verify_pretrained_files(*, training: bool = False) -> None:
         raise RuntimeError("预训练资源大小或 SHA256 校验失败：" + ", ".join(failures))
 
 
+def pretrained_endpoints(*, prefer_mirror: bool | None = None) -> list[str]:
+    """返回 ``snapshot_download`` 的 endpoint 顺序。
+
+    优先级：用户显式 ``HF_ENDPOINT`` > 镜像（``OWVOICE_MIRROR=cn`` 时）> 主源。
+    无论走哪个 endpoint，下载完都会按资源锁逐文件校验 SHA256，所以放开
+    ``HF_ENDPOINT`` 只影响"从哪取"，不会让错误内容落盘。
+    """
+
+    endpoints = ordered_sources(PRETRAINED_INFO, prefer_mirror=prefer_mirror)
+    preferred = os.environ.get("HF_ENDPOINT", "").strip()
+    if preferred:
+        endpoints = [preferred] + [endpoint for endpoint in endpoints if endpoint != preferred]
+    return endpoints
+
+
 def download(*, training: bool = False) -> None:
     ensure_ffmpeg()
     ensure_g2pw()
@@ -250,13 +284,11 @@ def download(*, training: bool = False) -> None:
         repo_id = requested_repo if allow_unpinned and requested_repo else DEFAULT_PRETRAINED_REPO
         revision = requested_revision if allow_unpinned and requested_revision else DEFAULT_PRETRAINED_REVISION
         print(f"正在准备 GPT-SoVITS 资源：{repo_id}。下载期间会复用已完成文件，请勿关闭窗口。")
-        endpoints = [str(source["url"]) for source in PRETRAINED_INFO["sources"]]
-        if allow_unpinned and os.environ.get("HF_ENDPOINT"):
-            endpoints.insert(0, os.environ["HF_ENDPOINT"])
+        endpoints = pretrained_endpoints()
         last_error = None
-        for endpoint in endpoints:
+        for index, endpoint in enumerate(endpoints, start=1):
             try:
-                print(f"正在连接资源源：{endpoint or 'https://huggingface.co'}")
+                print(f"正在连接资源源（{index}/{len(endpoints)}）：{endpoint or 'https://huggingface.co'}")
                 kwargs = {
                     "repo_id": repo_id,
                     "revision": revision,
@@ -276,6 +308,8 @@ def download(*, training: bool = False) -> None:
             except Exception as exc:
                 last_error = exc
                 print(f"Download endpoint failed: {endpoint or 'huggingface.co'}: {exc}")
+                if index < len(endpoints):
+                    print("正在切换下一个资源源……", flush=True)
         if last_error is not None:
             raise last_error
 

@@ -1,6 +1,11 @@
 ﻿param(
     [ValidateSet("CPU", "GPU")]
-    [string]$Mode = ""
+    [string]$Mode = "",
+    # auto：按实测链路自动决定；cn：强制使用国内镜像；off：只用官方源。
+    [ValidateSet("", "auto", "cn", "off")]
+    [string]$Mirror = "",
+    # 跳过安装前的下载链路体检（体检只读，不改变安装结果）。
+    [switch]$SkipNetworkCheck
 )
 
 $ErrorActionPreference = "Stop"
@@ -176,6 +181,10 @@ function Invoke-Setup {
     Write-Host "安装模式：$installMode"
     $withTraining = Test-TrainingInstalled
     $script:EnvironmentWithTraining = $withTraining
+    # 先探测国内链路：既决定 uv 用哪个依赖索引，也通过 OWVOICE_MIRROR
+    # 传给后续资源下载脚本（NLTK / 预训练 / ffmpeg 的镜像优先级）。
+    Resolve-OwVoiceMirrorPlan -ProjectRoot $projectDir -Mode $Mirror | Out-Null
+
     $plan = Get-OwVoiceEnvironmentPlan -ProjectRoot $projectDir -Mode $installMode -WithTraining:$withTraining
     if ((Test-Path -LiteralPath $venvDir -PathType Container) -and $plan.action -ne "reuse") {
         $answer = (Read-Host "当前环境需要安全同步（$($plan.reason)）。程序会优先复制并复用兼容环境，只安装发生变化的依赖。是否继续？请输入 Y/N").Trim().ToUpperInvariant()
@@ -185,7 +194,10 @@ function Invoke-Setup {
     $requiredBytes = if ($installMode -eq "GPU") { 24GB } else { 15GB }
     $preflight = Test-OwVoiceEnvironmentPreflight -ProjectRoot $projectDir -Mode $installMode -WithTraining:$withTraining -RequiredFreeBytes $requiredBytes -UvPath $uvExe
     if ($preflight.ok -ne $true) { throw [string]$preflight.message }
-    if ($plan.action -eq "reuse") {
+    if (-not $SkipNetworkCheck) {
+        # 只读体检：让用户在开始下载前就知道每个来源多快、总共要等多久。
+        Show-OwVoiceNetworkReport -ProjectRoot $projectDir -Mode $installMode -WithTraining:$withTraining
+    }    if ($plan.action -eq "reuse") {
         Write-Host "现有项目环境与目标规范一致，跳过环境同步。" -ForegroundColor Green
     } else {
         $script:EnvironmentTransactionId = [Guid]::NewGuid().ToString()

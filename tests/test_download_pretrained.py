@@ -81,6 +81,30 @@ class DownloadPretrainedTests(unittest.TestCase):
                 self.assertFalse(module.ensure_fasttext_lid())
             self.assertEqual(calls, [module.FASTTEXT_LID_URL])
 
+    def test_pretrained_endpoints_default_to_official_first(self):
+        module = load_download_module()
+        env = {key: value for key, value in os.environ.items() if key not in {"OWVOICE_MIRROR", "HF_ENDPOINT"}}
+        with patch.dict(os.environ, env, clear=True):
+            endpoints = module.pretrained_endpoints()
+        self.assertEqual(endpoints[0], "https://huggingface.co")
+        self.assertIn("https://hf-mirror.com", endpoints)
+
+    def test_pretrained_endpoints_put_mirror_first_for_cn(self):
+        module = load_download_module()
+        with patch.dict(os.environ, {"OWVOICE_MIRROR": "cn"}, clear=False):
+            endpoints = module.pretrained_endpoints()
+        self.assertEqual(endpoints[0], "https://hf-mirror.com")
+
+    def test_pretrained_endpoints_honor_hf_endpoint_without_unpinned_flag(self):
+        # 用户最常用的 set HF_ENDPOINT=... 以前只有 OWVOICE_ALLOW_UNPINNED_RESOURCES=1
+        # 才生效；现在无条件优先，且仍然逐文件校验 SHA256。
+        module = load_download_module()
+        with patch.dict(os.environ, {"HF_ENDPOINT": "https://hf-mirror.com", "OWVOICE_MIRROR": "off"}, clear=False):
+            endpoints = module.pretrained_endpoints()
+        self.assertEqual(endpoints[0], "https://hf-mirror.com")
+        self.assertEqual(endpoints.count("https://hf-mirror.com"), 1)
+        self.assertIn("https://huggingface.co", endpoints)
+
 
 if __name__ == "__main__":
     unittest.main()

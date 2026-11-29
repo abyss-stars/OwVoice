@@ -1,5 +1,22 @@
 # 更新日志
 
+## 未发布
+
+- 修复 ffmpeg 固定直链失效导致安装必然失败的问题：`gyan.dev` 只保留最新版，`packages/ffmpeg-9.0.1-essentials_build.zip` 已返回 404；改用 GitHub Release 上的同一份归档（size 与 SHA256 与资源锁完全一致），并新增 `gh-proxy.com` 镜像。
+- 资源下载改为多来源顺序回退：ffmpeg、G2PW、NLTK 在主源返回 404 或连接被重置时自动改用备用镜像，不再一次失败就中止安装。
+- NLTK 数据新增 `gh-proxy.com` 镜像：`raw.githubusercontent.com` 在国内会被直接重置，原先安装会停在"安装 NLTK 数据"这一步并退出。
+- 新增安装前镜像探测（`scripts/pick_mirror.py`）：用 `uv.lock` 里的真实 wheel 对比官方源与国内镜像的实测吞吐，自动决定是否走镜像；可用 `OWVOICE_MIRROR=cn|off` 或 `setup_v2.ps1 -Mirror` 强制指定。
+- 依赖同步支持国内镜像：`uv sync --frozen` 严格按 `uv.lock` 里记录的绝对 wheel URL 下载，`--default-index` 对它无效，因此改为把 lock 的 URL 前缀改写到 `.runtime/uv-mirror` 后再同步；`--frozen` 仍按 lock 的 SHA256 校验，字节一致性由镜像保证。镜像不可用时自动回退官方源重试。
+- 资源来源顺序新增 `mirror` 优先模式：探测到国内链路更快时，`mirror` 类来源排在主源之前（`scripts/resource_lock.py::ordered_sources`）。
+- 修复 Windows 上 `uv.lock` 被 `core.autocrlf` 转成 CRLF、导致 `environment-spec.json` 的 `lock_sha256` 校验失败的问题（表现为安装一启动就报"环境规范哈希与实际安装输入不一致"）：`.gitattributes` 增加 `*.lock text eol=lf`，与 `environment-spec.json` 记录的 LF 规范一致。
+- 新增慢源熔断：冷启动 20 秒内吞吐低于 256 KB/s 就判定该来源不可用并切换下一个（实测 gyan.dev 从"耗 3 小时"变成 21.5 秒失败）；所有来源都慢时会挑实测最快的一个做不限速兜底，不会把"网慢"变成"装不上"。开关 `OWVOICE_MIN_MBPS` / `OWVOICE_SPEED_FUSE`。
+- 下载进度新增瞬时速度与剩余时间（如 `下载进度：1.0 MB / 4.0 MB (25%)  341 KB/s  剩余约 9 秒`），切换来源时打印原因。
+- 大文件改为分块并行下载（默认 4 段，`OWVOICE_PARALLEL_SEGMENTS` 可调）：实测 lid.176 125 MB 由 5.5–6.1 MB/s 提升到 19.6 MB/s，gh-proxy 上的 ffmpeg 由 0.32 MB/s 提升到 3.3 MB/s；服务器不支持 Range 时自动回落单连接。
+- 预训练资源改为镜像优先，并让 `HF_ENDPOINT` 无条件生效（原先只有 `OWVOICE_ALLOW_UNPINNED_RESOURCES=1` 时才认，用户最常用的 `set HF_ENDPOINT=https://hf-mirror.com` 实际被忽略）。仍按资源锁逐文件校验 SHA256，端点只影响"从哪取"。
+- README 增加"首次配置下载很慢或中途失败"排查项与全部镜像/下载开关说明。
+- 新增安装前"链路体检"：开始下载前抽样各资源来源（PyPI、torch、预训练、G2PW、ffmpeg、fastText、NLTK），打印实测速度、体积与预计耗时，并标出偏慢或不可用的来源。体检只读、不改变安装内容，`setup_v2.ps1 -SkipNetworkCheck` 可跳过。
+- 不再要求机器上预装 Python：检测不到兼容的 CPython 3.10.x x64 时，用内置 `uv` 把托管解释器下载到 `.runtime\python`（约 21 MB，装完约 57 MB，无需管理员权限、不写注册表），已有则直接复用。`3.10.10` 在 Windows 没有 python-build-standalone 构建，因此按 `tested_versions` 里最新的 `3.10.21` 请求、失败再退 `3.10` 主线；版本门禁只比 `major.minor`，与 `environment-spec.json` 无需改动。
+
 ## v0.2.0
 
 - 修复安装阶段错误地从 GPT-SoVITS 仓库查找 `fast_langdetect/lid.176.bin` 的问题。

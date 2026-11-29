@@ -146,15 +146,52 @@ OwVoice 是一个守望先锋角色本地语音合成工具，使用 GPT-SoVITS 
 
 ### 首次配置提示找不到运行环境
 
-v0.2.0 发布包不会自动安装 Python（后续版本再完善）。首次配置前，请安装 CPython 3.10.x x64 并加入 PATH。
+安装器会自己准备 Python：检测不到兼容的 CPython 3.10.x x64 时，用发布包内置的 `uv` 下载一份托管解释器（约 21 MB，装完约 57 MB）到 `.runtime\python`，不需要你预装 Python，也不要管理员权限，不写系统注册表。已有 CPython 3.10.x x64 且在 PATH 里时直接复用，不会重复下载。
 
-可以在 PowerShell 中执行 `python --version`，确认输出为 3.10 系列版本；安装器还会进一步检查 Python 是否为 64 位 CPython。
-
-v0.2.0 推荐使用 3.10.10；3.10.21 也已通过兼容性验证。
+如果这一步失败（多数是网络问题），报错会明确说是"内置下载失败"：可以先手动安装 CPython 3.10.x x64 并加入 PATH，或在网络恢复后重试。安装前打印的链路体检表里，`CPython 3.10` 那一行就是这次可能多出来的下载量。
 
 然后确认下载的是完整 Release ZIP、已完整解压且目录可写，再运行 `setup.bat`。安装可以断点续传并复用已完成步骤。若仍失败，请把 `logs` 目录中最新的 `setup-*.log` 和 `environment-report.txt` 发给维护者；不要发送密码或令牌。
 
 排查时应同时说明选择的是 CPU 还是 GPU。AI 只应根据环境报告和完整报错给出检查建议；不要发送密码、令牌等敏感信息，也不要直接执行来源不明的命令。
+
+### 首次配置下载很慢或中途失败
+
+安装器会在同步依赖前做一次测速：官方源够快就照常直连，明显更慢则自动改用国内镜像（PyPI 走 USTC，PyTorch 走南京大学镜像），资源下载也会把镜像排在主源前面（ffmpeg 与 NLTK 新增了 gh-proxy 镜像，G2PW 本来就走 ModelScope）。`uv.lock` 里的 SHA256 校验不变，镜像只影响"从哪里取"。
+
+如果自动判断不符合你的网络，可以手动指定：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_v2.ps1 -Mirror cn    # 强制国内镜像
+powershell -ExecutionPolicy Bypass -File scripts\setup_v2.ps1 -Mirror off   # 只用官方源
+```
+
+也可以设环境变量后再运行 `setup.bat`：`set OWVOICE_MIRROR=cn`。
+
+下载过程中如果某个来源连得上但速度低于 256 KB/s 且持续 20 秒，安装器会自动换到下一个来源，而不是一直耗着。相关开关：
+
+| 环境变量 | 作用 |
+|---|---|
+| `OWVOICE_MIRROR` | `auto`（默认）/ `cn` / `off` |
+| `OWVOICE_MIN_MBPS` | 慢源阈值（MB/s），默认 `0.25`；设 `0` 等于关闭熔断 |
+| `OWVOICE_SPEED_FUSE` | 设 `0` 完全关闭慢源熔断 |
+| `OWVOICE_PARALLEL_SEGMENTS` | 大文件分块数，默认 `4`；设 `1` 用单连接 |
+| `HF_ENDPOINT` | 预训练模型的 HuggingFace 端点（如 `https://hf-mirror.com`），优先生效 |
+
+慢源熔断和分块并行只影响下载速度，不会改变校验结果：所有资源仍然按 `resource-lock.json` / `uv.lock` 里的 SHA256 逐个校验，校验不过就换源重下。
+
+开始下载前还会打印一张链路体检表，列出每个来源的实测速度与预计耗时：
+
+```text
+资源               来源                         体积       实测  预计
+───────────────────────────────────────────────────────────────────────
+PyPI 其余依赖      mirrors.ustc.edu.cn        425 MB  31.9 MB/s  13 秒  （估算）
+torch (cu128)      mirrors.nju.edu.cn         3.1 GB   3.5 MB/s  14.9 分
+GPT-SoVITS 预训练  hf-mirror.com               1.7 GB   532 KB/s  55.7 分
+...
+合计                                          6.0 GB             约 1.4 小时
+```
+
+看到哪一行特别慢，可以中断后用 `-Mirror cn` 重跑。体检只读，不会改变安装内容；不需要时加 `-SkipNetworkCheck` 跳过。
 
 ### PyTorch、CUDA 或显卡错误
 

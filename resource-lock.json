@@ -5,7 +5,11 @@
       "id": "ffmpeg-9.0.1-essentials",
       "version": "9.0.1",
       "required_for": ["inference", "training"],
-      "sources": [{"url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.1-essentials_build.zip", "kind": "primary"}],
+      "note": "gyan.dev 只保留最新版，9.0.1 的 packages/ 直链已 404；GitHub Release 仍保留同一份归档（size 与 SHA256 完全一致），gh-proxy 为国内链路镜像。",
+      "sources": [
+        {"url": "https://github.com/GyanD/codexffmpeg/releases/download/9.0.1/ffmpeg-9.0.1-essentials_build.zip", "kind": "primary"},
+        {"url": "https://gh-proxy.com/https://github.com/GyanD/codexffmpeg/releases/download/9.0.1/ffmpeg-9.0.1-essentials_build.zip", "kind": "mirror"}
+      ],
       "archive": {"size_bytes": 111253802, "sha256": "fec81ae03971d9dd4be3ebe02e263bd2ec1d789483f931bdba5f5715e65da2e9", "format": "zip"},
       "installed_files": [
         {"path": "ffmpeg.exe", "size_bytes": 102856192, "sha256": "72a489eccd008c2ec2c0a5856c5c75bc3d8bbfa90166c4566865c246445e6aa3"},
@@ -13,7 +17,7 @@
       ],
       "target": "GPT-SoVITS",
       "license": "GPL-3.0",
-      "source_page": "https://www.gyan.dev/ffmpeg/builds/"
+      "source_page": "https://github.com/GyanD/codexffmpeg/releases/tag/9.0.1"
     },
     {
       "id": "g2pw-1.1",
@@ -71,7 +75,10 @@
       "package_name": "averaged_perceptron_tagger",
       "version": "nltk-data",
       "required_for": ["inference", "training"],
-      "sources": [{"url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/taggers/averaged_perceptron_tagger.zip", "kind": "primary"}],
+      "sources": [
+        {"url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/taggers/averaged_perceptron_tagger.zip", "kind": "primary"},
+        {"url": "https://gh-proxy.com/https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/taggers/averaged_perceptron_tagger.zip", "kind": "mirror"}
+      ],
       "archive": {"size_bytes": 2526731, "sha256": "e1f13cf2532daadfd6f3bc481a49859f0b8ea6432ccdcd83e6a49a5f19008de9", "format": "zip"},
       "installed_files": [{"path": "taggers/averaged_perceptron_tagger/averaged_perceptron_tagger.pickle", "size_bytes": 6138625, "sha256": "25a5a19c7ced7b2bac3831da5bc0afcc2c34e5dd01cd4f361bb799949a696238"}],
       "target": "data/nltk_data",
@@ -83,7 +90,10 @@
       "package_name": "averaged_perceptron_tagger_eng",
       "version": "nltk-data",
       "required_for": ["inference", "training"],
-      "sources": [{"url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/taggers/averaged_perceptron_tagger_eng.zip", "kind": "primary"}],
+      "sources": [
+        {"url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/taggers/averaged_perceptron_tagger_eng.zip", "kind": "primary"},
+        {"url": "https://gh-proxy.com/https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/taggers/averaged_perceptron_tagger_eng.zip", "kind": "mirror"}
+      ],
       "archive": {"size_bytes": 1539115, "sha256": "6025f530624335c67d6547d44757b357b4e79bae030a0383e9887a92c1718f0b", "format": "zip"},
       "installed_files": [
         {"path": "taggers/averaged_perceptron_tagger_eng/averaged_perceptron_tagger_eng.classes.json", "size_bytes": 285, "sha256": "d152ffa69d45b8357276341a3d592c6c025911d52ec0d9068d4f382560dd48b6"},
@@ -99,7 +109,10 @@
       "package_name": "cmudict",
       "version": "nltk-data",
       "required_for": ["inference", "training"],
-      "sources": [{"url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/cmudict.zip", "kind": "primary"}],
+      "sources": [
+        {"url": "https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/cmudict.zip", "kind": "primary"},
+        {"url": "https://gh-proxy.com/https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/cmudict.zip", "kind": "mirror"}
+      ],
       "archive": {"size_bytes": 896069, "sha256": "d07cca47fd72ad32ea9d8ad1219f85301eeaf4568f8b6b73747506a71fb5afd6", "format": "zip"},
       "installed_files": [
         {"path": "corpora/cmudict/cmudict", "size_bytes": 3820830, "sha256": "cad209c39eb87677d64e93d97f8eed10b7e6f9bdd42de8e7ca8efc8e17d62e8a"},

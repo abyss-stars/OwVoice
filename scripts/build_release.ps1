@@ -76,7 +76,7 @@ Get-ChildItem -LiteralPath (Join-Path $projectRoot "assets") -Force | Where-Obje
 # Release 只复制首次配置所需脚本，构建和调试脚本留在源码仓库。
 $releaseScriptsTargetPath = Join-Path $releasePackagePath "scripts"
 New-Item -ItemType Directory -Force -Path $releaseScriptsTargetPath | Out-Null
-foreach ($scriptName in @("setup_v2.ps1", "check_env.ps1", "download_pretrained.py", "resource_download.py", "resource_state.py", "verify_runtime.py", "verify_dependency_closure.py", "verify_resource_lock.py", "resource_lock.py", "setup_training.ps1", "download_nltk_data.py", "update_release.ps1", "update_transaction.ps1", "process_lifecycle.ps1", "repair_update_legacy.ps1", "release_common.ps1", "start_training.ps1")) {
+foreach ($scriptName in @("setup_v2.ps1", "check_env.ps1", "download_pretrained.py", "resource_download.py", "resource_state.py", "verify_runtime.py", "verify_dependency_closure.py", "verify_resource_lock.py", "resource_lock.py", "pick_mirror.py", "network_check.py", "setup_training.ps1", "download_nltk_data.py", "update_release.ps1", "update_transaction.ps1", "process_lifecycle.ps1", "repair_update_legacy.ps1", "release_common.ps1", "start_training.ps1")) {
     Copy-Item -LiteralPath (Join-Path (Join-Path $projectRoot "scripts") $scriptName) -Destination $releaseScriptsTargetPath -Force
 }
 Copy-Item -LiteralPath (Join-Path $projectRoot "scripts\environment") -Destination $releaseScriptsTargetPath -Recurse -Force

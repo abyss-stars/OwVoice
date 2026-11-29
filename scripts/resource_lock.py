@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -10,6 +11,8 @@ from typing import Any
 
 SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
 ALLOWED_FEATURES = {"inference", "training"}
+MIRROR_MODE_ENV = "OWVOICE_MIRROR"
+MIRROR_PREFERENCE_VALUES = {"cn", "on", "1", "true", "yes"}
 REQUIRED_IDS = {
     "ffmpeg-9.0.1-essentials", "g2pw-1.1", "fasttext-lid-176", "gpt-sovits-pretrained",
     "nltk-averaged-perceptron-tagger", "nltk-averaged-perceptron-tagger-eng", "nltk-cmudict",
@@ -102,6 +105,40 @@ def primary_source(resource: dict[str, Any]) -> str:
         if source["kind"] == "primary":
             return str(source["url"])
     raise RuntimeError(f"资源没有 primary 来源：{resource['id']}")
+
+
+def mirror_preference() -> bool:
+    """安装期是否把 ``mirror`` 类来源排到主源前面。
+
+    ``setup`` 会在安装前探测国内链路，把结论写进 ``OWVOICE_MIRROR``
+    （``cn`` 或 ``off``）。未设置时按"主源优先"处理，保持原有行为。
+    """
+
+    return os.environ.get(MIRROR_MODE_ENV, "").strip().lower() in MIRROR_PREFERENCE_VALUES
+
+
+def ordered_sources(resource: dict[str, Any], *, prefer_mirror: bool | None = None) -> list[str]:
+    """按实际下载尝试顺序返回来源 URL，去重且保持声明顺序。
+
+    ``prefer_mirror=True`` 时 ``mirror`` 类来源优先——国内直连上游
+    （``huggingface.co``、``raw.githubusercontent.com``、``gyan.dev``）
+    经常超时或被重置，先试镜像能显著缩短首次安装时间。
+    """
+
+    if prefer_mirror is None:
+        prefer_mirror = mirror_preference()
+    primary = [str(source["url"]) for source in resource["sources"] if source["kind"] == "primary"]
+    mirror = [str(source["url"]) for source in resource["sources"] if source["kind"] == "mirror"]
+    ordered = (mirror + primary) if prefer_mirror else (primary + mirror)
+    seen: set[str] = set()
+    result: list[str] = []
+    for url in ordered:
+        if url not in seen:
+            seen.add(url)
+            result.append(url)
+    if not result:
+        raise RuntimeError(f"资源没有可用来源：{resource['id']}")
+    return result
 
 
 def installed_file_map(resource: dict[str, Any]) -> dict[str, tuple[int, str]]:

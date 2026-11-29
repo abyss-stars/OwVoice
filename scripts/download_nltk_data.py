@@ -13,8 +13,8 @@ from pathlib import Path
 import nltk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from resource_lock import installed_file_map, index_resources, load_resource_lock, primary_source
-from resource_download import ensure_zip_download, file_matches, safe_extract_all
+from resource_lock import installed_file_map, index_resources, load_resource_lock, ordered_sources
+from resource_download import ensure_zip_download_from_sources, file_matches, safe_extract_all
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -30,7 +30,7 @@ try:
     }
     PACKAGES = {
         package: {
-            "url": primary_source(resource),
+            "urls": ordered_sources(resource),
             "size_bytes": resource["archive"]["size_bytes"],
             "sha256": resource["archive"]["sha256"],
             "installed_files": installed_file_map(resource),
@@ -46,11 +46,11 @@ RESOURCE_PATHS = (
 )
 
 
-def download_package(url: str, target: Path, expected_size: int, expected_sha256: str) -> None:
-    """通过共享下载器获取并校验 NLTK ZIP。"""
+def download_package(urls: list[str], target: Path, expected_size: int, expected_sha256: str) -> None:
+    """通过共享下载器获取并校验 NLTK ZIP，主源被阻断时自动改用镜像。"""
 
-    ensure_zip_download(
-        url,
+    ensure_zip_download_from_sources(
+        urls,
         target,
         expected_size=expected_size,
         expected_sha256=expected_sha256,
@@ -68,7 +68,7 @@ def main() -> int:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     nltk.data.path.insert(0, str(DATA_DIR))
     for package, package_info in PACKAGES.items():
-        url = package_info["url"]
+        urls = package_info["urls"]
         category = "corpora" if package == "cmudict" else "taggers"
         zip_path = DATA_DIR / category / f"{package}.zip"
         resource_dir = DATA_DIR / category / package
@@ -78,7 +78,7 @@ def main() -> int:
             continue
         print(f"Downloading NLTK package: {package}")
         try:
-            download_package(url, zip_path, package_info["size_bytes"], package_info["sha256"])
+            download_package(urls, zip_path, package_info["size_bytes"], package_info["sha256"])
             with tempfile.TemporaryDirectory(prefix="owvoice-nltk-", dir=zip_path.parent) as temporary:
                 temporary_path = Path(temporary)
                 with zipfile.ZipFile(zip_path) as archive:

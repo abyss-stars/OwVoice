@@ -1,6 +1,118 @@
 ﻿$script:OwVoiceEnvironmentSchema = 1
 $script:OwVoiceEnvironmentUtf8 = New-Object System.Text.UTF8Encoding($false)
 
+function Get-OwVoiceMirrorPlan {
+    param([Parameter(Mandatory=$true)][string]$ProjectRoot)
+    $path = (Get-OwVoiceEnvironmentPath $ProjectRoot).MirrorPlan
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try { return Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return $null }
+}
+
+function Find-OwVoiceProbePython {
+    param([Parameter(Mandatory=$true)][string]$ProjectRoot)
+    $venvPython = Join-Path (Get-OwVoiceEnvironmentPath $ProjectRoot).Venv "Scripts\python.exe"
+    if (Test-Path -LiteralPath $venvPython -PathType Leaf) { return $venvPython }
+    # 探测脚本只用标准库，任何 CPython 都能跑，不必强求 3.10。
+    foreach ($name in @("python.exe", "python3.exe")) {
+        $command = Get-Command $name -ErrorAction SilentlyContinue
+        if ($null -ne $command) { return $command.Source }
+    }
+    return ""
+}
+
+# 探测国内链路并生成镜像工程，返回镜像计划（失败时返回 $null）。
+#
+# 计划同时决定两件事：
+#   * uv 从哪个索引装依赖：写成 .runtime\uv-mirror 供 --project 使用；
+#   * 资源下载是否优先走 mirror：通过 OWVOICE_MIRROR 传给子进程。
+function Resolve-OwVoiceMirrorPlan {
+    param(
+        [Parameter(Mandatory=$true)][string]$ProjectRoot,
+        [string]$PythonPath = "",
+        [ValidateSet("", "auto", "cn", "off")][string]$Mode = ""
+    )
+    $paths = Get-OwVoiceEnvironmentPath $ProjectRoot
+    $picker = Join-Path $paths.Root "scripts\pick_mirror.py"
+    if (-not (Test-Path -LiteralPath $picker -PathType Leaf)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($Mode)) {
+        $Mode = if ([string]::IsNullOrWhiteSpace($env:OWVOICE_MIRROR)) { "auto" } else { [string]$env:OWVOICE_MIRROR }
+    }
+    $python = $PythonPath
+    if ([string]::IsNullOrWhiteSpace($python)) { $python = Find-OwVoiceProbePython $ProjectRoot }
+    if ([string]::IsNullOrWhiteSpace($python) -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
+        Write-Host "未找到可用于探测镜像的 Python，将直接使用官方源。" -ForegroundColor Yellow
+        return $null
+    }
+    $decided = $null
+    try {
+        $output = & $python $picker decide --project-root $paths.Root --mode $Mode 2>$null
+        $line = @($output | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -Last 1
+        if (-not [string]::IsNullOrWhiteSpace($line)) { $decided = $line | ConvertFrom-Json }
+    } catch { $decided = $null }
+    if ($null -eq $decided) {
+        Write-Host "镜像探测未返回结果，将直接使用官方源。" -ForegroundColor Yellow
+        return $null
+    }
+    $env:OWVOICE_MIRROR = [string]$decided.mode
+    try { & $python $picker prepare --project-root $paths.Root 2>$null | Out-Null } catch { }
+    if ([string]$decided.mode -eq "cn") {
+        Write-Host ("已启用国内镜像：PyPI {0}，Torch {1}。" -f [string]$decided.pypi.name, [string]$decided.torch.name) -ForegroundColor Green
+    } elseif ([string]$decided.requested -eq "off") {
+        Write-Host "已按配置关闭国内镜像，依赖与资源都使用官方源。" -ForegroundColor Cyan
+    } else {
+        Write-Host "未发现明显更快的国内镜像，依赖继续使用官方源。" -ForegroundColor Cyan
+    }
+    return $decided
+}
+
+# 安装前体检：抽样各资源来源，打印实测速度与预计耗时。任何失败都不阻断安装。
+function Show-OwVoiceNetworkReport {
+    param(
+        [Parameter(Mandatory=$true)][string]$ProjectRoot,
+        [ValidateSet("CPU", "GPU")][string]$Mode = "GPU",
+        [string]$PythonPath = "",
+        [switch]$WithTraining
+    )
+    $paths = Get-OwVoiceEnvironmentPath $ProjectRoot
+    $checker = Join-Path $paths.Root "scripts\network_check.py"
+    if (-not (Test-Path -LiteralPath $checker -PathType Leaf)) { return }
+    $python = $PythonPath
+    if ([string]::IsNullOrWhiteSpace($python)) { $python = Find-OwVoiceProbePython $ProjectRoot }
+    if ([string]::IsNullOrWhiteSpace($python) -or -not (Test-Path -LiteralPath $python -PathType Leaf)) { return }
+    $reportArguments = @($checker, "--project-root", $paths.Root, "--mode", $Mode)
+    if ($WithTraining) { $reportArguments += "--with-training" }
+    # 系统里没有 CPython 3.10 时，体检表要多列一行"还会下载一份解释器"。
+    $needsPython = $true
+    try {
+        $reportSpec = Read-OwVoiceEnvironmentSpec $paths.Root
+        $needsPython = -not (Test-OwVoiceSystemPython -PythonSpec $reportSpec.python)
+    } catch { }
+    if ($needsPython) { $reportArguments += "--python-download" }
+    Write-Host "`n正在体检下载链路（每个来源抽样约 1.5 MB）……" -ForegroundColor Cyan
+    try {
+        & $python @reportArguments
+    } catch {
+        Write-Host "网络体检未完成，继续安装。" -ForegroundColor Yellow
+    }
+    Write-Host ""
+}
+# 返回 uv sync 要用的 --project 目标与附加参数；镜像工程不可用时回落到项目根目录。
+function Get-OwVoiceSyncTarget {
+    param([Parameter(Mandatory=$true)][string]$ProjectRoot, [object]$Plan)
+    $paths = Get-OwVoiceEnvironmentPath $ProjectRoot
+    $result = [PSCustomObject]@{ Project = $paths.Root; ExtraArguments = @(); UsingMirror = $false }
+    if ($null -eq $Plan -or [string]$Plan.mode -ne "cn") { return $result }
+    if (-not (Test-Path -LiteralPath (Join-Path $paths.MirrorProject "uv.lock") -PathType Leaf)) { return $result }
+    $result.Project = $paths.MirrorProject
+    $result.UsingMirror = $true
+    if (-not [string]::IsNullOrWhiteSpace([string]$Plan.pypi.index)) {
+        # 默认索引只影响构建隔离环境（如 jieba 的 setuptools）；lock 里的
+        # wheel URL 已在镜像工程中改写，--frozen 仍按 lock 的 SHA256 校验。
+        $result.ExtraArguments = @("--default-index", [string]$Plan.pypi.index)
+    }
+    return $result
+}
+
 function Get-OwVoiceEnvironmentPath {
     param([Parameter(Mandatory=$true)][string]$ProjectRoot)
     $root = [System.IO.Path]::GetFullPath($ProjectRoot)
@@ -14,6 +126,9 @@ function Get-OwVoiceEnvironmentPath {
         Venv = Join-Path $root ".venv"
         Candidate = Join-Path $root ".venv.next"
         OldVenv = Join-Path $root ".venv.old"
+        MirrorPlan = Join-Path $root ".cache\mirror-plan.json"
+        MirrorProject = Join-Path $root ".runtime\uv-mirror"
+        RuntimePython = Join-Path $root ".runtime\python"
     }
 }
 
@@ -326,6 +441,69 @@ function Get-OwVoiceLastProcessFailureMessage {
     return ""
 }
 
+# 系统里是否已有可用的 CPython 3.10.x x64。
+function Test-OwVoiceSystemPython {
+    param([Parameter(Mandatory=$true)][object]$PythonSpec)
+    return -not [string]::IsNullOrWhiteSpace((Get-OwVoiceExistingPythonPath -PythonSpec $PythonSpec))
+}
+
+# 在 .runtime\python 下查找已经下载过的托管 CPython（uv 的托管发行版目录）。
+function Find-OwVoiceManagedPython {
+    param([Parameter(Mandatory=$true)][string]$ProjectRoot, [Parameter(Mandatory=$true)][object]$PythonSpec)
+    $paths = Get-OwVoiceEnvironmentPath $ProjectRoot
+    if (-not (Test-Path -LiteralPath $paths.RuntimePython -PathType Container)) { return "" }
+    foreach ($exe in @(Get-ChildItem -LiteralPath $paths.RuntimePython -Filter "python.exe" -Recurse -File -ErrorAction SilentlyContinue)) {
+        try {
+            $info = Get-OwVoicePythonInfo $exe.FullName
+            if (Test-OwVoicePythonCompatible $info $PythonSpec) { return $exe.FullName }
+        } catch { }
+    }
+    return ""
+}
+
+# 用内置 uv 下载托管 CPython 到 .runtime\python，返回解释器路径（失败返回空串）。
+#
+# 为什么需要它：发布包不附带 Python，而 setup 原先要求系统里已有 CPython 3.10，
+# 没装过的用户会直接卡住。uv 可以自取 python-build-standalone 的构建，
+# 下载约 21 MB、安装后约 57 MB，不需要管理员权限，也不写注册表。
+function Install-OwVoiceManagedPython {
+    param(
+        [Parameter(Mandatory=$true)][string]$ProjectRoot,
+        [Parameter(Mandatory=$true)][string]$UvPath,
+        [Parameter(Mandatory=$true)][object]$PythonSpec,
+        [string]$Mirror = ""
+    )
+    $found = Find-OwVoiceManagedPython -ProjectRoot $ProjectRoot -PythonSpec $PythonSpec
+    if (-not [string]::IsNullOrWhiteSpace($found)) { return $found }
+
+    $paths = Get-OwVoiceEnvironmentPath $ProjectRoot
+    New-Item -ItemType Directory -Force -Path $paths.RuntimePython | Out-Null
+    $env:UV_PYTHON_INSTALL_DIR = $paths.RuntimePython
+
+    # 请求顺序：spec 里最新的 tested_versions → 3.10 主线兜底。
+    # 3.10.10 在 Windows 上没有 python-build-standalone 构建，所以不能只认 version。
+    $ordered = @()
+    foreach ($candidate in @($PythonSpec.tested_versions)) {
+        try { $ordered += [PSCustomObject]@{ Text = [string]$candidate; Version = [version]([string]$candidate) } } catch { }
+    }
+    $requests = @()
+    foreach ($item in @($ordered | Sort-Object -Property Version -Descending)) { $requests += $item.Text }
+    $requests += [string]$PythonSpec.compatible_major_minor
+    $requests = @($requests | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+
+    foreach ($request in $requests) {
+        Write-Host "正在下载托管 CPython $request（约 21 MB，安装后约 57 MB，无需预装 Python）。" -ForegroundColor Cyan
+        $installArguments = @("python", "install", $request, "--install-dir", $paths.RuntimePython, "--no-bin", "--no-registry")
+        if (-not [string]::IsNullOrWhiteSpace($Mirror)) { $installArguments += @("--mirror", $Mirror) }
+        $exitCode = Invoke-OwVoiceTrackedProcess -FilePath $UvPath -Arguments $installArguments -Activity "正在下载 CPython $request" -LogRoot $paths.Runtime
+        if ($exitCode -eq 0) {
+            $found = Find-OwVoiceManagedPython -ProjectRoot $ProjectRoot -PythonSpec $PythonSpec
+            if (-not [string]::IsNullOrWhiteSpace($found)) { return $found }
+        }
+        Write-Host "CPython $request 获取失败，尝试下一个版本……" -ForegroundColor Yellow
+    }
+    return ""
+}
 function New-OwVoiceCandidateEnvironment {
     param([Parameter(Mandatory=$true)][string]$ProjectRoot, [Parameter(Mandatory=$true)][string]$TransactionId, [Parameter(Mandatory=$true)][string]$CandidatePath, [Parameter(Mandatory=$true)][ValidateSet("CPU", "GPU")][string]$Mode, [bool]$WithTraining=$false, [string]$UvPath="")
     $paths = Get-OwVoiceEnvironmentPath $ProjectRoot
@@ -338,12 +516,16 @@ function New-OwVoiceCandidateEnvironment {
     if (-not (Test-Path -LiteralPath $UvPath -PathType Leaf)) { return [PSCustomObject]@{ ok=$false; code="ENV_UV_MISSING"; message="缺少固定版本 uv。" } }
     $spec = Read-OwVoiceEnvironmentSpec $paths.Root
     $lock = $null; $created = $false
-    $savedProjectEnvironment = $env:UV_PROJECT_ENVIRONMENT; $savedPythonInstallDir = $env:UV_PYTHON_INSTALL_DIR; $savedCacheDir = $env:UV_CACHE_DIR
+    $savedProjectEnvironment = $env:UV_PROJECT_ENVIRONMENT; $savedPythonInstallDir = $env:UV_PYTHON_INSTALL_DIR; $savedCacheDir = $env:UV_CACHE_DIR; $savedPythonMirror = $env:UV_PYTHON_INSTALL_MIRROR
     try {
         $lock = Enter-OwVoiceEnvironmentLock $paths.Lock
-        $runtimePython = Join-Path $paths.Root ".runtime\python"; $cache = Join-Path $paths.Root ".cache\uv"
+        $runtimePython = $paths.RuntimePython; $cache = Join-Path $paths.Root ".cache\uv"
         New-Item -ItemType Directory -Force -Path $cache | Out-Null
         $env:UV_PROJECT_ENVIRONMENT = $candidate; $env:UV_CACHE_DIR = $cache
+        # 托管解释器固定落在项目内：既能随应用一起卸载，也不会污染全局 uv 目录。
+        $env:UV_PYTHON_INSTALL_DIR = $runtimePython
+        $mirrorPlan = Get-OwVoiceMirrorPlan $paths.Root
+        $pythonMirror = if ($null -ne $mirrorPlan) { [string]$mirrorPlan.python_mirror } else { "" }
         $source = "fresh"
         $currentPython = Join-Path $paths.Venv "Scripts\python.exe"
         $currentInfo = Get-OwVoicePythonInfo $currentPython
@@ -357,18 +539,36 @@ function New-OwVoiceCandidateEnvironment {
             $source = "cloned"
         } else {
             $existingPython = Get-OwVoiceExistingPythonPath -PythonSpec $spec.python
-            if ([string]::IsNullOrWhiteSpace($existingPython)) { throw "未找到兼容的 CPython 3.10.x x64。新安装推荐使用 $($spec.python.version)。" }
+            if ([string]::IsNullOrWhiteSpace($existingPython)) {
+                Write-Host "未找到系统 CPython 3.10.x，改用内置 uv 下载托管解释器。" -ForegroundColor Yellow
+                $existingPython = Install-OwVoiceManagedPython -ProjectRoot $paths.Root -UvPath $UvPath -PythonSpec $spec.python -Mirror $pythonMirror
+                if ([string]::IsNullOrWhiteSpace($existingPython)) {
+                    throw "无法获取 CPython 3.10.x：内置下载失败。请检查网络后重试，或手动安装 Python $($spec.python.version) x64 并加入 PATH。"
+                }
+            }
             Write-Host "正在创建候选 Python 3.10.x 环境。" -ForegroundColor Cyan
             $venvExitCode = Invoke-OwVoiceTrackedProcess -FilePath $UvPath -Arguments @("venv", $candidate, "--python", $existingPython) -Activity "正在创建候选 Python 环境" -LogRoot $paths.Runtime
             if ($venvExitCode -ne 0) { throw "候选 Python 环境创建失败。" }
         }
         if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { throw "候选 Python 环境创建失败。" }
         $created = $true
-        $arguments = @("sync", "--project", $paths.Root, "--frozen", "--extra", $Mode.ToLowerInvariant(), "--no-dev", "--no-install-project")
+        $syncTarget = Get-OwVoiceSyncTarget -ProjectRoot $paths.Root -Plan (Get-OwVoiceMirrorPlan $paths.Root)
+        if ($syncTarget.UsingMirror) {
+            Write-Host "依赖将从国内镜像下载（lock 中的 wheel URL 已改写，SHA256 校验不变）。" -ForegroundColor Cyan
+        }
+        $arguments = @("sync", "--project", $syncTarget.Project, "--frozen", "--extra", $Mode.ToLowerInvariant(), "--no-dev", "--no-install-project")
         if ($WithTraining) { $arguments += @("--extra", [string]$spec.dependencies.training_extra) }
+        $arguments += $syncTarget.ExtraArguments
         Write-Host "正在按锁文件同步依赖；出现 Uninstalled 表示移除旧环境中不再需要的包，不是在卸载 OwVoice。" -ForegroundColor Cyan
         $syncWatch = [Diagnostics.Stopwatch]::StartNew()
         $syncExitCode = Invoke-OwVoiceTrackedProcess -FilePath $UvPath -Arguments $arguments -Activity "正在按锁文件同步依赖" -LogRoot $paths.Runtime
+        if ($syncExitCode -ne 0 -and $syncTarget.UsingMirror) {
+            # 镜像不可用时不能让用户卡死：回落到官方锁文件再试一次。
+            Write-Host "国内镜像同步失败，正在改用官方源重试……" -ForegroundColor Yellow
+            $fallback = @("sync", "--project", $paths.Root, "--frozen", "--extra", $Mode.ToLowerInvariant(), "--no-dev", "--no-install-project")
+            if ($WithTraining) { $fallback += @("--extra", [string]$spec.dependencies.training_extra) }
+            $syncExitCode = Invoke-OwVoiceTrackedProcess -FilePath $UvPath -Arguments $fallback -Activity "正在改用官方源同步依赖" -LogRoot $paths.Runtime
+        }
         $syncWatch.Stop()
         if ($syncExitCode -ne 0) { throw "候选环境依赖安装失败。" }
         Write-Host ("依赖同步完成，已用时 {0:N0} 秒。" -f $syncWatch.Elapsed.TotalSeconds) -ForegroundColor Green
@@ -381,6 +581,7 @@ function New-OwVoiceCandidateEnvironment {
         if ($null -eq $savedProjectEnvironment) { Remove-Item Env:UV_PROJECT_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:UV_PROJECT_ENVIRONMENT = $savedProjectEnvironment }
         if ($null -eq $savedPythonInstallDir) { Remove-Item Env:UV_PYTHON_INSTALL_DIR -ErrorAction SilentlyContinue } else { $env:UV_PYTHON_INSTALL_DIR = $savedPythonInstallDir }
         if ($null -eq $savedCacheDir) { Remove-Item Env:UV_CACHE_DIR -ErrorAction SilentlyContinue } else { $env:UV_CACHE_DIR = $savedCacheDir }
+        if ($null -eq $savedPythonMirror) { Remove-Item Env:UV_PYTHON_INSTALL_MIRROR -ErrorAction SilentlyContinue } else { $env:UV_PYTHON_INSTALL_MIRROR = $savedPythonMirror }
     }
 }
 
@@ -479,4 +680,4 @@ function Remove-OwVoiceEnvironmentTemporaryFiles {
     try { $journal = Get-Content -LiteralPath $journalPath -Raw -Encoding UTF8 | ConvertFrom-Json; $candidate = [System.IO.Path]::GetFullPath([string]$journal.candidate_path); if ($candidate.Equals([System.IO.Path]::GetFullPath($paths.Candidate), [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $candidate)) { Remove-Item -LiteralPath $candidate -Recurse -Force }; Remove-Item -LiteralPath $journalPath -Force; return [PSCustomObject]@{ ok=$true; code="OK"; phase="temporary_files_removed"; transaction_id=$TransactionId } } catch { return [PSCustomObject]@{ ok=$false; code="ENV_TEMPORARY_CLEANUP_FAILED"; message=$_.Exception.Message; transaction_id=$TransactionId } }
 }
 
-Export-ModuleMember -Function @("Read-OwVoiceEnvironmentSpec", "Get-OwVoiceEnvironmentState", "Get-OwVoiceEnvironmentPlan", "Get-OwVoiceEnvironmentFingerprint", "Get-OwVoicePythonInfo", "Test-OwVoicePythonCompatible", "New-OwVoiceEnvironmentState", "Get-OwVoiceAvailableFreeBytes", "Test-OwVoiceEnvironmentPreflight", "Invoke-OwVoiceTrackedProcess", "Get-OwVoiceLastProcessFailureMessage", "New-OwVoiceCandidateEnvironment", "Test-OwVoiceCandidateEnvironment", "Switch-OwVoiceEnvironment", "Restore-OwVoiceEnvironment", "Complete-OwVoiceEnvironmentTransaction", "Remove-OwVoiceEnvironmentTemporaryFiles")
+Export-ModuleMember -Function @("Read-OwVoiceEnvironmentSpec", "Get-OwVoiceEnvironmentState", "Get-OwVoiceEnvironmentPlan", "Get-OwVoiceEnvironmentFingerprint", "Get-OwVoicePythonInfo", "Test-OwVoicePythonCompatible", "New-OwVoiceEnvironmentState", "Get-OwVoiceAvailableFreeBytes", "Test-OwVoiceEnvironmentPreflight", "Invoke-OwVoiceTrackedProcess", "Get-OwVoiceLastProcessFailureMessage", "Resolve-OwVoiceMirrorPlan", "Get-OwVoiceMirrorPlan", "Show-OwVoiceNetworkReport", "Test-OwVoiceSystemPython", "Find-OwVoiceManagedPython", "Install-OwVoiceManagedPython", "New-OwVoiceCandidateEnvironment", "Test-OwVoiceCandidateEnvironment", "Switch-OwVoiceEnvironment", "Restore-OwVoiceEnvironment", "Complete-OwVoiceEnvironmentTransaction", "Remove-OwVoiceEnvironmentTemporaryFiles")
