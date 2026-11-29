@@ -445,8 +445,14 @@ function Invoke-OwVoiceTrackedProcess {
         Write-Progress -Activity $Activity -Completed
         $stdoutText = ($stdoutLines -join [Environment]::NewLine)
         $stderrText = ($stderrLines -join [Environment]::NewLine)
-        [System.IO.File]::WriteAllText($stdoutPath, $stdoutText, $script:OwVoiceEnvironmentUtf8)
-        [System.IO.File]::WriteAllText($stderrPath, $stderrText, $script:OwVoiceEnvironmentUtf8)
+        # 日志只是诊断信息：目录被清理、被杀软占用都不该让整个步骤失败。
+        try {
+            New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
+            [System.IO.File]::WriteAllText($stdoutPath, $stdoutText, $script:OwVoiceEnvironmentUtf8)
+            [System.IO.File]::WriteAllText($stderrPath, $stderrText, $script:OwVoiceEnvironmentUtf8)
+        } catch {
+            Write-Host ("（子进程日志写入失败，已忽略：{0}）" -f $_.Exception.Message) -ForegroundColor DarkYellow
+        }
         $accepted = [int]$process.ExitCode -in @($AcceptExitCodes)
         if (-not $accepted) {
             $detailLines = @(@($stderrLines) + @($stdoutLines) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Last 20)
