@@ -21,6 +21,8 @@
 - 链路体检的"偏慢"提示改为按当前模式给建议：已经在用国内镜像时不再劝人加 `-Mirror cn`（ffmpeg 与 NLTK 走的就是 gh-proxy 公共代理，国内没有更快的替代）。
 - `setup.bat` 现在转发命令行参数，`setup.bat -Mirror cn`、`setup.bat -SkipNetworkCheck` 可以直接用。
 - 子进程输出改为逐行流式回显：NLTK、预训练、`uv sync` 的下载进度、速度与剩余时间现在实时可见，不用等整个步骤跑完才一次性刷出来；进度条同时显示当前行与已用时，失败时仍保留最后 20 行作为错误详情。
+- 修复最终运行检查里刷出的大段 NLTK「Security Violation」：`verify_runtime.py` 没有设置 `NLTK_DATA`，`g2p_en` 在导入时找不到词性标注器就会调 `nltk.download()` 联网，而 nltk 3.10 的 SSRF 保护拒绝经代理的抓取。现在与前端启动保持一致，导入前先指向 `data\nltk_data`。
+- 最终运行检查改为窄行摘要（`核心依赖 19/19 通过` 这类），完整 JSON 保留在 `--json`；终端折行越少，宽字符被拆开显示的假象也越少。
 
 ## v0.2.0
 

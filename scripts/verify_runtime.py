@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import platform
 import shutil
 import sys
@@ -130,13 +131,60 @@ def check_files(project_dir: Path, *, training: bool = False) -> dict[str, str]:
     return result
 
 
+GROUPS = (
+    ("core_imports", "核心依赖"),
+    ("text_imports", "文本依赖"),
+    ("engine_imports", "引擎模块"),
+    ("training_imports", "训练依赖"),
+    ("project_files", "项目文件"),
+)
+
+
+def render_summary(result: dict) -> str:
+    """窄行摘要：终端折行越少，越不容易看到宽字符被拆开的假象。"""
+
+    lines = [
+        f"Python   {str(result.get('python', '')).split()[0]} · {result.get('platform', '')} · {result.get('machine', '')}",
+    ]
+    cuda = f"CUDA     {result.get('cuda_available')}"
+    if result.get("torch"):
+        cuda += f"（torch {result['torch']}"
+        cuda += f" / CUDA {result['cuda']}）" if result.get("cuda") else "）"
+    lines.append(cuda)
+    if result.get("torch_error"):
+        lines.append(f"torch    {result['torch_error']}")
+
+    failures: list[str] = []
+    for key, label in GROUPS:
+        group = result.get(key)
+        if not isinstance(group, dict) or not group:
+            continue
+        total = len(group)
+        passed = sum(1 for value in group.values() if str(value).startswith("通过"))
+        lines.append(f"{label}   {passed}/{total} 通过")
+        failures.extend(f"{label} · {name}：{value}" for name, value in group.items() if not str(value).startswith("通过"))
+
+    lines.append(f"结论     {'通过' if not failures else '未通过'}")
+    for item in failures:
+        lines.append(f"  · {item}")
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-dir", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--skip-files", action="store_true", help="只检查 Python 导入，不检查项目资源文件")
     parser.add_argument("--training", action="store_true", help="额外检查本地训练依赖、脚本和预训练模型")
+    parser.add_argument("--json", action="store_true", help="输出完整 JSON（默认只打印摘要）")
     args = parser.parse_args()
     project_dir = args.project_dir.resolve()
+    # g2p_en 等文本前缀模块在 import 时会用 nltk.data.find 找词性标注器与 cmudict，
+    # 找不到就调 nltk.download()。这里不指定 NLTK_DATA 的话它会联网抓 index.xml，
+    # 而 nltk 3.10 的 SSRF 保护会拒绝经代理的抓取，于是最终检查里刷出一大段
+    # "Security Violation"。前端启动时会设 NLTK_DATA，校验脚本必须保持一致。
+    nltk_data_dir = project_dir / "data" / "nltk_data"
+    if nltk_data_dir.is_dir():
+        os.environ.setdefault("NLTK_DATA", str(nltk_data_dir))
     add_engine_paths(project_dir)
 
     result = {
@@ -161,7 +209,10 @@ def main() -> int:
 
     if not args.skip_files:
         result["project_files"] = check_files(project_dir, training=args.training)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(render_summary(result))
 
     statuses = []
     for group in ("core_imports", "text_imports", "engine_imports", "training_imports"):
