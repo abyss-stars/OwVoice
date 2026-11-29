@@ -70,6 +70,7 @@ class Report:
     rows: list[Row] = field(default_factory=list)
     proxy: str = ""
     mode: str = "GPU"
+    mirror_mode: str = ""
     skipped: int = 0
     notes: list[str] = field(default_factory=list)
     estimated_total_bytes: int = 0
@@ -190,7 +191,7 @@ def build_report(
     resources = index_resources(lock)
     plan = _read_plan(project_root)
     prefer_mirror = str(plan.get("mode") or "") == "cn"
-    report = Report(proxy=system_proxy(), mode=mode.upper())
+    report = Report(proxy=system_proxy(), mode=mode.upper(), mirror_mode=str(plan.get("mode") or ""))
 
     ffmpeg = resources["ffmpeg-9.0.1-essentials"]
     g2pw = resources["g2pw-1.1"]
@@ -411,11 +412,19 @@ def render(report: Report) -> str:
         lines.append("有来源不可用：" + "、".join(row.label for row in dead) + "；安装时会自动切到备用源。")
     if slow and not dead:
         lines.append("")
-        lines.append(
-            "有来源偏慢（< 1 MB/s）："
-            + "、".join(f"{row.label} {format_speed(row.mbps)}" for row in slow)
-            + "；可运行 `setup_v2.ps1 -Mirror cn` 强制走国内镜像。"
-        )
+        detail = "、".join(f"{row.label} {format_speed(row.mbps)}" for row in slow)
+        if report.mirror_mode == "cn":
+            # 已经在用镜像了，再建议「强制走镜像」只会让人困惑；
+            # ffmpeg / NLTK 的 CN 镜像就是 gh-proxy 公共代理，本来就这个速度。
+            lines.append(
+                f"有来源偏慢（< 1 MB/s）：{detail}；它们已经在用镜像（gh-proxy 公共代理），"
+                "国内没有更快的替代，可以继续等待。"
+            )
+        else:
+            lines.append(
+                f"有来源偏慢（< 1 MB/s）：{detail}；可设置 OWVOICE_MIRROR=cn 后重跑 setup.bat，"
+                "或直接运行 scripts\\setup_v2.ps1 -Mirror cn。"
+            )
     if report.skipped:
         lines.append(f"{report.skipped} 项因体检超时未测（不影响安装）。")
     lines.append("")

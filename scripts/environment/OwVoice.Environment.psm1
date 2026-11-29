@@ -88,9 +88,13 @@ function Show-OwVoiceNetworkReport {
         $needsPython = -not (Test-OwVoiceSystemPython -PythonSpec $reportSpec.python)
     } catch { }
     if ($needsPython) { $reportArguments += "--python-download" }
-    Write-Host "`n正在体检下载链路（每个来源抽样约 1.5 MB）……" -ForegroundColor Cyan
+    Write-Host "`n正在体检下载链路（每个来源抽样约 1.5 MB，约 10-30 秒）……" -ForegroundColor Cyan
     try {
-        & $python @reportArguments
+        # 不能直接 & $python：PS 5.1 打开 transcript 时会把子进程输出的中日韩字符
+        # 写坏（日志里出现「资资源源」这种重复字）。交给追踪进程后，输出会由
+        # PowerShell 自己重新打印一遍，屏幕和日志都正常。
+        $reportExit = Invoke-OwVoiceTrackedProcess -FilePath $python -Arguments $reportArguments -Activity "正在体检下载链路" -LogRoot $paths.Runtime
+        if ($reportExit -ne 0) { Write-Host "网络体检未完成，继续安装。" -ForegroundColor Yellow }
     } catch {
         Write-Host "网络体检未完成，继续安装。" -ForegroundColor Yellow
     }
@@ -511,7 +515,8 @@ function New-OwVoiceCandidateEnvironment {
     if (-not $candidate.Equals([System.IO.Path]::GetFullPath($paths.Candidate), [System.StringComparison]::OrdinalIgnoreCase)) { return [PSCustomObject]@{ ok=$false; code="ENV_CANDIDATE_PATH_INVALID"; message="候选环境必须是项目目录下的 .venv.next。" } }
     $parsed = [Guid]::Empty
     if (-not [Guid]::TryParse($TransactionId, [ref]$parsed)) { return [PSCustomObject]@{ ok=$false; code="ENV_TRANSACTION_ID_INVALID"; message="事务 ID 无效。" } }
-    if (Test-Path -LiteralPath $candidate) { return [PSCustomObject]@{ ok=$false; code="ENV_CANDIDATE_EXISTS"; message="候选环境已存在，拒绝自动删除。" } }
+    # 候选环境是否已存在，要等拿到环境锁之后再判断：那时才能区分
+    # "另一个安装正在用" 和 "上次被中途关掉留下的残骸"。
     if ([string]::IsNullOrWhiteSpace($UvPath)) { $UvPath = Join-Path $paths.Root "tools\uv\uv.exe" }
     if (-not (Test-Path -LiteralPath $UvPath -PathType Leaf)) { return [PSCustomObject]@{ ok=$false; code="ENV_UV_MISSING"; message="缺少固定版本 uv。" } }
     $spec = Read-OwVoiceEnvironmentSpec $paths.Root
@@ -527,9 +532,27 @@ function New-OwVoiceCandidateEnvironment {
         $mirrorPlan = Get-OwVoiceMirrorPlan $paths.Root
         $pythonMirror = if ($null -ne $mirrorPlan) { [string]$mirrorPlan.python_mirror } else { "" }
         $source = "fresh"
+        # 上次运行可能被中途关掉（关窗 / 断电 / 强杀），留下一个没提交的候选环境。
+        # 只要它还指向兼容的 3.10.x x64，就直接在它上面继续同步：uv sync 幂等，
+        # 会补齐缺的包并复用已下载的 wheel，没必要整份删掉重下几个 GB。
+        $resumeCandidate = $false
+        if (Test-Path -LiteralPath $candidate) {
+            $leftover = Get-OwVoicePythonInfo (Join-Path $candidate "Scripts\python.exe")
+            if (Test-OwVoicePythonCompatible $leftover $spec.python) {
+                Write-Host "发现上次中断留下的候选环境，直接在它上面继续同步依赖（已下载的包会复用）。" -ForegroundColor Yellow
+                $resumeCandidate = $true
+                $source = "resumed"
+            } else {
+                Write-Host "清理上次中断留下的不可用候选环境，然后重建。" -ForegroundColor Yellow
+                try { Remove-Item -LiteralPath $candidate -Recurse -Force -ErrorAction Stop }
+                catch { return [PSCustomObject]@{ ok=$false; code="ENV_CANDIDATE_STALE_LOCKED"; message="无法清理上次中断留下的候选环境（可能仍被占用）：$($_.Exception.Message)" } }
+            }
+        }
         $currentPython = Join-Path $paths.Venv "Scripts\python.exe"
         $currentInfo = Get-OwVoicePythonInfo $currentPython
-        if ((Test-Path -LiteralPath $paths.Venv -PathType Container) -and (Test-OwVoicePythonCompatible $currentInfo $spec.python)) {
+        if ($resumeCandidate) {
+            # 候选环境已在位，跳过复制与创建，直接进入依赖同步。
+        } elseif ((Test-Path -LiteralPath $paths.Venv -PathType Container) -and (Test-OwVoicePythonCompatible $currentInfo $spec.python)) {
             Write-Host "正在复制并复用旧环境；文件较多时需要几分钟，请勿关闭窗口。" -ForegroundColor Cyan
             $copyWatch = [Diagnostics.Stopwatch]::StartNew()
             $copyExitCode = Invoke-OwVoiceTrackedProcess -FilePath "robocopy.exe" -Arguments @($paths.Venv, $candidate, "/E", "/COPY:DAT", "/DCOPY:DAT", "/R:2", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP") -Activity "正在复制并复用旧环境" -LogRoot $paths.Runtime -WorkingDirectory $paths.Root -AcceptExitCodes @(0, 1, 2, 3, 4, 5, 6, 7)

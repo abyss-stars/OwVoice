@@ -16,6 +16,10 @@
 - README 增加"首次配置下载很慢或中途失败"排查项与全部镜像/下载开关说明。
 - 新增安装前"链路体检"：开始下载前抽样各资源来源（PyPI、torch、预训练、G2PW、ffmpeg、fastText、NLTK），打印实测速度、体积与预计耗时，并标出偏慢或不可用的来源。体检只读、不改变安装内容，`setup_v2.ps1 -SkipNetworkCheck` 可跳过。
 - 不再要求机器上预装 Python：检测不到兼容的 CPython 3.10.x x64 时，用内置 `uv` 把托管解释器下载到 `.runtime\python`（约 21 MB，装完约 57 MB，无需管理员权限、不写注册表），已有则直接复用。`3.10.10` 在 Windows 没有 python-build-standalone 构建，因此按 `tested_versions` 里最新的 `3.10.21` 请求、失败再退 `3.10` 主线；版本门禁只比 `major.minor`，与 `environment-spec.json` 无需改动。
+- 修复安装中途被关掉后无法继续：残留的 `.venv.next` 会让后续每次运行都报 SETUP-500「候选环境已存在，拒绝自动删除」，而提示还让人"直接重跑"。现在把候选环境的判断挪到取得环境锁之后——解释器兼容就原地继续 `uv sync`（幂等，实测 1.7 秒确认 152 个包已就绪、torch cu128 可用），不兼容才清理重建。
+- 修复日志/终端里中文表格显示成重复字（如「资资源源」「21 秒秒」）：PowerShell 5.1 打开 transcript 时会把子进程输出的中日韩字节写坏，网络体检改为走统一的追踪进程，输出由 PowerShell 自己重新打印。
+- 链路体检的"偏慢"提示改为按当前模式给建议：已经在用国内镜像时不再劝人加 `-Mirror cn`（ffmpeg 与 NLTK 走的就是 gh-proxy 公共代理，国内没有更快的替代）。
+- `setup.bat` 现在转发命令行参数，`setup.bat -Mirror cn`、`setup.bat -SkipNetworkCheck` 可以直接用。
 
 ## v0.2.0
 
